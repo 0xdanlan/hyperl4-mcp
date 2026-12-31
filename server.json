@@ -1,0 +1,47 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.liquidationwall/hyperl4-mcp",
+  "title": "HyperL4 Microstructure MCP Server",
+  "description": "Read-only Hyperliquid L4 orderbook, liquidation walls, Lean 4 proofs & R2 samples (zero deps).",
+  "version": "0.1.0",
+  "websiteUrl": "https://liquidationwall.com",
+  "repository": {
+    "url": "https://github.com/0xdanlan/hyperl4-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "hyperl4-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "HYPERL4_API_KEY",
+          "description": "Optional API key (hl_beta_...) for real-time Hyperliquid L4 streams. Omit to run in public anonymous and R2 sample mode.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "HYPERL4_BASE_URL",
+          "description": "Base URL of the HyperL4 API (defaults to https://liquidationwall.com).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "HYPERL4_SAMPLE_MANIFEST_URL",
+          "description": "URL of the public R2 historical sample manifest (defaults to https://samples.liquidationwall.com/latest/manifest.json).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

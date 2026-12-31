@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyperl4-mcp"
+version = "0.1.0"
+description = "Zero-dependency MCP stdio server and Python client for Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, and Lean 4 audit proofs."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+authors = [
+  { name = "LiquidationWall L4", email = "beta@liquidationwall.com" },
+]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "hyperliquid",
+  "l4",
+  "orderbook",
+  "liquidation",
+  "microstructure",
+  "quant",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+
+[project.scripts]
+hyperl4-mcp = "hyperl4_mcp.cli:main"
+
+[project.urls]
+Homepage = "https://liquidationwall.com"
+Documentation = "https://liquidationwall.com/llms.txt"
+Repository = "https://github.com/0xdanlan/hyperl4-mcp"
+Issues = "https://github.com/0xdanlan/hyperl4-mcp/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
