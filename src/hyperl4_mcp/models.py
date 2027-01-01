@@ -10,12 +10,13 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 PACKAGE_NAME = "hyperl4-mcp"
-PACKAGE_VERSION = "0.1.0"
+PACKAGE_VERSION = "0.2.0"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
 
 DEFAULT_BASE_URL = "https://liquidationwall.com"
 DEFAULT_SAMPLE_MANIFEST_URL = "https://samples.liquidationwall.com/latest/manifest.json"
+DEFAULT_CHECKOUT_BASE_URL = "https://pay.liquidationwall.com"
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_USER_AGENT = f"{PACKAGE_NAME}/{PACKAGE_VERSION}"
 
@@ -27,6 +28,8 @@ VALID_RESOLUTIONS: tuple[str, ...] = (
     "bps_50",
     "bps_100",
 )
+VALID_CHECKOUT_PLANS: tuple[str, ...] = ("btc_xau_7d", "btc_xau_30d")
+VALID_CHECKOUT_RAILS: tuple[str, ...] = ("arbitrum", "hyperliquid")
 
 HISTORICAL_SAMPLE_ORIGIN = "HISTORICAL_SAMPLE_R2"
 EXPECTED_SAMPLE_PACK_SCHEMA = "hyperl4.sample_pack.v1"
@@ -34,6 +37,10 @@ EXPECTED_SAMPLE_PREVIEW_SCHEMA = "hyperl4.sample_preview.v1"
 
 EVM_ADDRESS_RE = re.compile(r"(?<![0-9a-fA-F])0[xX][0-9a-fA-F]{40}(?![0-9a-fA-F])")
 COIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]{0,31}$")
+CHECKOUT_SENDER_ADDRESS_RE = re.compile(r"\A0x[0-9a-fA-F]{40}\Z")
+CHECKOUT_ORDER_ID_RE = re.compile(r"\Aord_[A-Za-z0-9_-]{8,64}\Z")
+CHECKOUT_CLAIM_SECRET_RE = re.compile(r"\A(?:cs_)?[0-9a-fA-F]{32,128}\Z")
+CHECKOUT_TX_HASH_RE = re.compile(r"\A0x[0-9a-fA-F]{64}\Z")
 
 AuthMode = Literal["authenticated", "public_anonymous"]
 DataSource = Literal["live", "sample"]
@@ -92,6 +99,7 @@ class HyperL4Config:
     sample_manifest_url: str = DEFAULT_SAMPLE_MANIFEST_URL
     timeout_s: float = DEFAULT_TIMEOUT_S
     user_agent: str = DEFAULT_USER_AGENT
+    checkout_base_url: str = DEFAULT_CHECKOUT_BASE_URL
 
     def __post_init__(self) -> None:
         norm_base = validate_http_url(self.base_url, field_name="base_url").rstrip("/")
@@ -99,6 +107,10 @@ class HyperL4Config:
             self.sample_manifest_url,
             field_name="sample_manifest_url",
         )
+        norm_checkout = validate_http_url(
+            self.checkout_base_url,
+            field_name="checkout_base_url",
+        ).rstrip("/")
         if self.api_key is None:
             norm_key: str | None = None
         else:
@@ -126,6 +138,7 @@ class HyperL4Config:
         object.__setattr__(self, "base_url", norm_base)
         object.__setattr__(self, "api_key", norm_key)
         object.__setattr__(self, "sample_manifest_url", norm_sample)
+        object.__setattr__(self, "checkout_base_url", norm_checkout)
         object.__setattr__(self, "timeout_s", timeout_val)
         object.__setattr__(self, "user_agent", norm_ua)
 
@@ -140,6 +153,7 @@ class HyperL4Config:
         base_url: str | None = None,
         api_key: str | None = None,
         sample_manifest_url: str | None = None,
+        checkout_base_url: str | None = None,
         timeout_s: float | None = None,
         user_agent: str | None = None,
         environ: Mapping[str, str] | None = None,
@@ -155,6 +169,11 @@ class HyperL4Config:
                 or env.get("HYPERL4_SAMPLE_URL")
                 or DEFAULT_SAMPLE_MANIFEST_URL
             )
+        )
+        resolved_checkout = (
+            checkout_base_url
+            if checkout_base_url is not None
+            else (env.get("HYPERL4_CHECKOUT_URL") or DEFAULT_CHECKOUT_BASE_URL)
         )
         if timeout_s is not None:
             resolved_timeout = timeout_s
@@ -173,6 +192,7 @@ class HyperL4Config:
             base_url=resolved_base,
             api_key=resolved_key,
             sample_manifest_url=resolved_sample,
+            checkout_base_url=resolved_checkout,
             timeout_s=resolved_timeout,
             user_agent=resolved_ua,
         )

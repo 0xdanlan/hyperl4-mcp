@@ -6,7 +6,7 @@ startCommand:
       apiKey:
         type: string
         title: HyperL4 API Key
-        description: Optional HYPERL4_API_KEY for real-time Hyperliquid L4 streams. Leave empty for anonymous catalog, audit proofs, and R2 samples.
+        description: Optional HYPERL4_API_KEY (hl_pay_... or hl_beta_...) for real-time Hyperliquid L4 streams. Leave empty for anonymous catalog, audit proofs, R2 samples, or self-serve USDC checkout.
       baseUrl:
         type: string
         title: HyperL4 Base URL
@@ -17,12 +17,18 @@ startCommand:
         title: R2 Sample Manifest URL
         default: https://samples.liquidationwall.com/latest/manifest.json
         description: Public R2 manifest URL (hyperl4.sample_pack.v1).
+      checkoutUrl:
+        type: string
+        title: Self-Serve USDC Checkout URL
+        default: https://pay.liquidationwall.com
+        description: Base URL for self-serve USDC checkout (HYPERL4_CHECKOUT_URL).
   commandFunction: |-
     (config) => {
       const env = {};
       if (config.apiKey) env.HYPERL4_API_KEY = config.apiKey;
       if (config.baseUrl) env.HYPERL4_BASE_URL = config.baseUrl;
       if (config.sampleManifestUrl) env.HYPERL4_SAMPLE_MANIFEST_URL = config.sampleManifestUrl;
+      if (config.checkoutUrl) env.HYPERL4_CHECKOUT_URL = config.checkoutUrl;
       return {
         command: "uvx",
         args: ["hyperl4-mcp"],

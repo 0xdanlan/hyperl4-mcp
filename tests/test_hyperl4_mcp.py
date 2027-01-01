@@ -15,12 +15,14 @@ import pytest
 
 from hyperl4_mcp import (
     MCP_PROTOCOL_VERSION,
+    PACKAGE_VERSION,
     HyperL4Client,
     HyperL4Config,
     HyperL4Error,
     InputValidationError,
 )
-from hyperl4_mcp.client import assert_no_evm_address_leak
+from hyperl4_mcp.client import CHECKOUT_ALLOWED_ADDRESS_KEYS, assert_no_evm_address_leak
+from hyperl4_mcp.models import DEFAULT_CHECKOUT_BASE_URL, VALID_CHECKOUT_PLANS, VALID_CHECKOUT_RAILS
 
 PACKAGE_SRC = str(Path(__file__).resolve().parents[1] / "src")
 
@@ -242,6 +244,11 @@ class MockHyperL4State:
         self.sample_status = 200
         self.verify_status = 200
         self.leak_evm_in_catalog = False
+        self.leak_pay_address_in_catalog = False
+        self.checkout_verify_status = "paid"
+        self.checkout_leak_field: str | None = None
+        self.checkout_pay_address_override: str | None = None
+        self.expected_claim_secret = "cs_a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"
         self.requests_log: list[dict[str, Any]] = []
 
 
@@ -275,6 +282,8 @@ def run_mock_server(state: MockHyperL4State | None = None) -> Iterator[tuple[str
                 cat = _sample_catalog(include_sample_manifest_url=st.catalog_has_manifest_url)
                 if st.leak_evm_in_catalog:
                     cat["leaked_wallet"] = "0x1234567890abcdef1234567890abcdef12345678"
+                if st.leak_pay_address_in_catalog:
+                    cat["pay_address"] = "0x1234567890abcdef1234567890abcdef12345678"
                 self._send_json(200, cat)
                 return
 
@@ -322,14 +331,80 @@ def run_mock_server(state: MockHyperL4State | None = None) -> Iterator[tuple[str
             raw_body = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw_body.decode("utf-8"))
             auth = self.headers.get("Authorization")
+            x_api_key = self.headers.get("X-API-Key")
+            claim_secret = self.headers.get("X-Claim-Secret")
             st.requests_log.append(
                 {
                     "method": "POST",
                     "path": self.path,
                     "auth": auth,
+                    "x_api_key": x_api_key,
+                    "claim_secret": claim_secret,
                     "body": body,
                 }
             )
+
+            if self.path == "/api/v1/orders":
+                plan = body.get("plan", "btc_xau_7d")
+                rail = body.get("rail", "arbitrum")
+                amount = "18.9942" if plan == "btc_xau_7d" else "48.9942"
+                token_contract = (
+                    "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+                    if rail == "arbitrum"
+                    else "0x0000000000000000000000000000000000000001"
+                )
+                pay_addr = (
+                    st.checkout_pay_address_override
+                    if st.checkout_pay_address_override is not None
+                    else "0x1111111111111111111111111111111111111111"
+                )
+                resp: dict[str, Any] = {
+                    "order_id": "ord_20270101_abcd1234",
+                    "claim_secret": st.expected_claim_secret,
+                    "plan": plan,
+                    "rail": rail,
+                    "amount_usdc": amount,
+                    "pay_address": pay_addr,
+                    "token_contract": token_contract,
+                    "expires_at_utc": "2027-01-01T04:30:00Z",
+                }
+                if "sender_address" in body:
+                    resp["sender_address"] = body["sender_address"]
+                if st.checkout_leak_field is not None:
+                    resp[st.checkout_leak_field] = "0x9999999999999999999999999999999999999999"
+                self._send_json(200, resp)
+                return
+
+            if self.path.startswith("/api/v1/orders/") and self.path.endswith("/verify"):
+                order_id = self.path.split("/")[4]
+                if claim_secret != st.expected_claim_secret:
+                    self._send_json(403, {"error": "invalid_claim_secret", "message": "Forbidden"})
+                    return
+                if st.checkout_verify_status == "pending":
+                    resp = {
+                        "order_id": order_id,
+                        "status": "pending",
+                        "expires_at_utc": "2027-01-01T04:30:00Z",
+                    }
+                elif st.checkout_verify_status == "expired":
+                    resp = {
+                        "order_id": order_id,
+                        "status": "expired",
+                        "expires_at_utc": "2027-01-01T03:00:00Z",
+                    }
+                else:
+                    resp = {
+                        "order_id": order_id,
+                        "status": "paid",
+                        "api_key": "hl_pay_minted_live_key_9876543210",
+                        "key_id": "key_pay_001",
+                        "expires_at_utc": "2027-01-08T04:00:00Z",
+                        "tx_hash": body.get("tx_hash") or ("0x" + "b" * 64),
+                    }
+                if st.checkout_leak_field is not None:
+                    resp[st.checkout_leak_field] = "0x8888888888888888888888888888888888888888"
+                self._send_json(200, resp)
+                return
 
             if self.path != "/api/v1/mcp":
                 self._send_json(404, {"error": "not_found"})
@@ -412,7 +487,9 @@ def _run_stdio_session(
     *,
     base_url: str,
     sample_url: str,
+    checkout_url: str | None = None,
     api_key: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], str, int]:
     env = dict(os.environ)
     env["PYTHONPATH"] = PACKAGE_SRC
@@ -420,8 +497,11 @@ def _run_stdio_session(
     env.pop("HYPERL4_BASE_URL", None)
     env.pop("HYPERL4_SAMPLE_MANIFEST_URL", None)
     env.pop("HYPERL4_SAMPLE_URL", None)
+    env.pop("HYPERL4_CHECKOUT_URL", None)
     if api_key is not None:
         env["HYPERL4_API_KEY"] = api_key
+    if extra_env is not None:
+        env.update(extra_env)
 
     cmd = [
         sys.executable,
@@ -432,6 +512,8 @@ def _run_stdio_session(
         "--sample-url",
         sample_url,
     ]
+    if checkout_url is not None:
+        cmd.extend(["--checkout-url", checkout_url])
     proc = subprocess.run(
         cmd,
         input="\n".join(lines) + "\n",
@@ -512,11 +594,12 @@ def test_stdio_lifecycle_and_anonymous_tools() -> None:
         init_res = responses[0]["result"]
         assert init_res["protocolVersion"] == MCP_PROTOCOL_VERSION
         assert init_res["serverInfo"]["name"] == "hyperl4-mcp"
+        assert init_res["serverInfo"]["version"] == PACKAGE_VERSION == "0.2.0"
 
         assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
         tools = responses[2]["result"]["tools"]
-        assert len(tools) == 6
+        assert len(tools) == 8
         assert [t["name"] for t in tools] == [
             "get_catalog",
             "get_audit_proof",
@@ -524,8 +607,31 @@ def test_stdio_lifecycle_and_anonymous_tools() -> None:
             "list_markets",
             "get_wall_snapshot",
             "get_liquidity_gravity",
+            "create_usdc_order",
+            "check_usdc_order",
         ]
-        assert all(t["annotations"]["readOnlyHint"] is True for t in tools)
+        by_name = {t["name"]: t for t in tools}
+        for ro_name in (
+            "get_catalog",
+            "get_audit_proof",
+            "get_historical_sample",
+            "list_markets",
+            "get_wall_snapshot",
+            "get_liquidity_gravity",
+            "check_usdc_order",
+        ):
+            assert by_name[ro_name]["annotations"] == {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": True,
+            }
+        assert by_name["create_usdc_order"]["annotations"] == {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        }
 
         cat = responses[3]["result"]["structuredContent"]
         assert responses[3]["result"]["isError"] is False
@@ -1025,3 +1131,394 @@ def test_cli_check_fails_on_sample_manifest_evm_leak() -> None:
         srv.shutdown()
         srv.server_close()
         t.join(timeout=5)
+
+
+def test_checkout_config_defaults_env_and_validation() -> None:
+    assert DEFAULT_CHECKOUT_BASE_URL == "https://pay.liquidationwall.com"
+    assert VALID_CHECKOUT_PLANS == ("btc_xau_7d", "btc_xau_30d")
+    assert VALID_CHECKOUT_RAILS == ("arbitrum", "hyperliquid")
+
+    default_cfg = HyperL4Config()
+    assert default_cfg.checkout_base_url == "https://pay.liquidationwall.com"
+
+    env_cfg = HyperL4Config.from_env(
+        environ={"HYPERL4_CHECKOUT_URL": "https://checkout.example.com///"},
+    )
+    assert env_cfg.checkout_base_url == "https://checkout.example.com"
+
+    override_cfg = HyperL4Config.from_env(
+        checkout_base_url="https://override.example.com/",
+        environ={"HYPERL4_CHECKOUT_URL": "https://ignored.example.com"},
+    )
+    assert override_cfg.checkout_base_url == "https://override.example.com"
+
+    with pytest.raises(InputValidationError):
+        HyperL4Config(checkout_base_url="file:///etc/passwd")
+    with pytest.raises(InputValidationError):
+        HyperL4Config(checkout_base_url="https://user:pass@pay.liquidationwall.com")
+
+
+def test_usdc_checkout_stdio_flow_and_never_sends_api_key() -> None:
+    with run_mock_server() as (api_base_url, api_state), run_mock_server() as (
+        checkout_base_url,
+        checkout_state,
+    ):
+        sample_url = f"{api_base_url}/latest/manifest.json"
+        sender = "0x2222222222222222222222222222222222222222"
+        tx_hash = "0x" + "c" * 64
+        requests = [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "create_usdc_order", "arguments": {}},
+                }
+            ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "create_usdc_order",
+                        "arguments": {
+                            "plan": "btc_xau_30d",
+                            "rail": "hyperliquid",
+                            "sender_address": sender,
+                        },
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "check_usdc_order",
+                        "arguments": {
+                            "order_id": "ord_20270101_abcd1234",
+                            "claim_secret": checkout_state.expected_claim_secret,
+                            "tx_hash": tx_hash,
+                        },
+                    },
+                }
+            ),
+        ]
+        responses, stderr, code = _run_stdio_session(
+            requests,
+            base_url=api_base_url,
+            sample_url=sample_url,
+            checkout_url=checkout_base_url,
+            api_key=api_state.expected_api_key,
+        )
+        assert code == 0
+        assert stderr == ""
+        assert len(responses) == 3
+
+        order_default = responses[0]["result"]
+        assert order_default["isError"] is False
+        od = order_default["structuredContent"]
+        assert od["order_id"] == "ord_20270101_abcd1234"
+        assert od["claim_secret"] == checkout_state.expected_claim_secret
+        assert od["pay_address"] == "0x1111111111111111111111111111111111111111"
+        assert od["token_contract"] == "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+        assert od["amount_usdc"] == "18.9942"
+        assert od["rail"] == "arbitrum"
+        assert od["expires_at_utc"] == "2027-01-01T04:30:00Z"
+        assert "check_usdc_order" in od["next_step"]
+
+        order_hl = responses[1]["result"]
+        assert order_hl["isError"] is False
+        ohl = order_hl["structuredContent"]
+        assert ohl["plan"] == "btc_xau_30d"
+        assert ohl["rail"] == "hyperliquid"
+        assert ohl["amount_usdc"] == "48.9942"
+        assert ohl["sender_address"] == sender
+
+        verify_res = responses[2]["result"]
+        assert verify_res["isError"] is False
+        vd = verify_res["structuredContent"]
+        assert vd["status"] == "paid"
+        assert "pay_address" not in vd
+        assert vd["api_key"] == "hl_pay_minted_live_key_9876543210"
+        assert vd["key_id"] == "key_pay_001"
+        assert vd["tx_hash"] == tx_hash
+        assert vd["expires_at_utc"] == "2027-01-08T04:00:00Z"
+
+        assert len(api_state.requests_log) == 0
+        assert len(checkout_state.requests_log) == 3
+        for req in checkout_state.requests_log:
+            assert req["auth"] is None
+            assert req["x_api_key"] is None
+
+        assert checkout_state.requests_log[0]["path"] == "/api/v1/orders"
+        assert checkout_state.requests_log[0]["body"] == {"plan": "btc_xau_7d", "rail": "arbitrum"}
+        assert checkout_state.requests_log[1]["body"] == {
+            "plan": "btc_xau_30d",
+            "rail": "hyperliquid",
+            "sender_address": sender,
+        }
+        assert checkout_state.requests_log[2]["path"] == "/api/v1/orders/ord_20270101_abcd1234/verify"
+        assert checkout_state.requests_log[2]["claim_secret"] == checkout_state.expected_claim_secret
+        assert checkout_state.requests_log[2]["body"] == {"tx_hash": tx_hash}
+
+
+def test_usdc_checkout_statuses_and_env_checkout_url() -> None:
+    with run_mock_server() as (api_base_url, _api_state), run_mock_server() as (
+        checkout_base_url,
+        checkout_state,
+    ):
+        client = HyperL4Client(
+            HyperL4Config.from_env(
+                base_url=api_base_url,
+                api_key="hl_beta_must_not_leak_to_checkout",
+                environ={"HYPERL4_CHECKOUT_URL": checkout_base_url},
+            )
+        )
+
+        checkout_state.checkout_verify_status = "pending"
+        pending = client.check_usdc_order(
+            order_id="ord_pending_12345678",
+            claim_secret=checkout_state.expected_claim_secret,
+        )
+        assert pending["status"] == "pending"
+        assert checkout_state.requests_log[-1]["body"] == {}
+        assert checkout_state.requests_log[-1]["auth"] is None
+        assert checkout_state.requests_log[-1]["x_api_key"] is None
+        assert checkout_state.requests_log[-1]["claim_secret"] == checkout_state.expected_claim_secret
+
+        checkout_state.checkout_verify_status = "expired"
+        expired = client.check_usdc_order(
+            "ord_expired_12345678",
+            checkout_state.expected_claim_secret,
+        )
+        assert expired["status"] == "expired"
+        assert checkout_state.requests_log[-1]["auth"] is None
+
+
+def test_usdc_checkout_evm_allowlist_and_strict_leak_blocking() -> None:
+    assert_no_evm_address_leak(
+        {
+            "pay_address": "0x1111111111111111111111111111111111111111",
+            "token_contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+            "sender_address": "0x2222222222222222222222222222222222222222",
+            "tx_hash": "0x" + "f" * 64,
+        },
+        source="checkout-unit",
+        allowed_address_keys=CHECKOUT_ALLOWED_ADDRESS_KEYS,
+    )
+    with pytest.raises(HyperL4Error) as non_allowlisted:
+        assert_no_evm_address_leak(
+            {
+                "pay_address": "0x1111111111111111111111111111111111111111",
+                "leaked_note": "send from 0x3333333333333333333333333333333333333333",
+            },
+            source="checkout-unit",
+            allowed_address_keys=CHECKOUT_ALLOWED_ADDRESS_KEYS,
+        )
+    assert non_allowlisted.value.code == "evm_address_leak_blocked"
+
+    with pytest.raises(HyperL4Error) as extra_text_in_allowed:
+        assert_no_evm_address_leak(
+            {
+                "pay_address": "0x1111111111111111111111111111111111111111 or 0x2222222222222222222222222222222222222222",
+            },
+            source="checkout-unit",
+            allowed_address_keys=CHECKOUT_ALLOWED_ADDRESS_KEYS,
+        )
+    assert extra_text_in_allowed.value.code == "evm_address_leak_blocked"
+
+    with run_mock_server() as (base_url, state):
+        client = HyperL4Client(
+            HyperL4Config(
+                base_url=base_url,
+                checkout_base_url=base_url,
+                sample_manifest_url=f"{base_url}/latest/manifest.json",
+            )
+        )
+
+        state.leak_pay_address_in_catalog = True
+        with pytest.raises(HyperL4Error) as catalog_exc:
+            client.get_catalog()
+        assert catalog_exc.value.code == "evm_address_leak_blocked"
+        state.leak_pay_address_in_catalog = False
+
+        state.checkout_leak_field = "leaked_note"
+        with pytest.raises(HyperL4Error) as create_leak_exc:
+            client.create_usdc_order()
+        assert create_leak_exc.value.code == "evm_address_leak_blocked"
+
+        with pytest.raises(HyperL4Error) as verify_leak_exc:
+            client.check_usdc_order("ord_20270101_abcd1234", state.expected_claim_secret)
+        assert verify_leak_exc.value.code == "evm_address_leak_blocked"
+
+        responses, stderr, code = _run_stdio_session(
+            [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "create_usdc_order", "arguments": {}},
+                    }
+                ),
+            ],
+            base_url=base_url,
+            sample_url=f"{base_url}/latest/manifest.json",
+            checkout_url=base_url,
+        )
+        assert code == 0
+        assert stderr == ""
+        assert responses[0]["result"]["isError"] is True
+        assert responses[0]["result"]["structuredContent"]["error"] == "evm_address_leak_blocked"
+
+        state.checkout_leak_field = "pay_address"
+        with pytest.raises(HyperL4Error) as verify_pay_addr_leak:
+            client.check_usdc_order("ord_20270101_abcd1234", state.expected_claim_secret)
+        assert verify_pay_addr_leak.value.code == "evm_address_leak_blocked"
+
+        state.checkout_leak_field = None
+        state.checkout_pay_address_override = (
+            "pay 0x1111111111111111111111111111111111111111 now"
+        )
+        with pytest.raises(HyperL4Error) as malformed_pay_exc:
+            client.create_usdc_order()
+        assert malformed_pay_exc.value.code == "evm_address_leak_blocked"
+
+
+def test_usdc_checkout_input_validation_client_and_mcp_rpc() -> None:
+    client = HyperL4Client(HyperL4Config())
+
+    with pytest.raises(InputValidationError):
+        client.create_usdc_order(plan="pack_a_crypto")
+    with pytest.raises(InputValidationError):
+        client.create_usdc_order(rail="ethereum")
+    with pytest.raises(InputValidationError):
+        client.create_usdc_order(sender_address="0x1234")
+    with pytest.raises(InputValidationError):
+        client.create_usdc_order(sender_address="0X" + "a" * 40)
+    with pytest.raises(InputValidationError):
+        client.create_usdc_order(sender_address="0x" + "a" * 40 + "\n")
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(order_id="bad_order_12345678", claim_secret="a" * 32)
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(order_id="ord_short", claim_secret="a" * 32)
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(order_id="ord_12345678/../x", claim_secret="a" * 32)
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(order_id="ord_12345678", claim_secret="short")
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(order_id="ord_12345678", claim_secret="g" * 32)
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(
+            order_id="ord_12345678",
+            claim_secret="a" * 32 + "\r\nX-Injected: 1",
+        )
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(
+            order_id="ord_12345678",
+            claim_secret="a" * 32,
+            tx_hash="0x" + "a" * 40,
+        )
+    with pytest.raises(InputValidationError):
+        client.check_usdc_order(
+            order_id="ord_12345678",
+            claim_secret="a" * 32,
+            tx_hash="0x" + "a" * 64 + "\n",
+        )
+
+    with run_mock_server() as (base_url, state):
+        sample_url = f"{base_url}/latest/manifest.json"
+        valid_secret = "a" * 32
+        invalid_calls = [
+            ("create_usdc_order", {"plan": "invalid_plan"}),
+            ("create_usdc_order", {"rail": "base"}),
+            ("create_usdc_order", {"sender_address": "not_an_address"}),
+            ("check_usdc_order", {"order_id": "ord_123", "claim_secret": valid_secret}),
+            ("check_usdc_order", {"order_id": "ord_12345678", "claim_secret": "nothex" * 6}),
+            (
+                "check_usdc_order",
+                {"order_id": "ord_12345678", "claim_secret": valid_secret, "tx_hash": "0x1234"},
+            ),
+            ("check_usdc_order", {"order_id": "ord_12345678"}),
+        ]
+        requests = [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": idx + 1,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                }
+            )
+            for idx, (name, args) in enumerate(invalid_calls)
+        ]
+        responses, stderr, code = _run_stdio_session(
+            requests,
+            base_url=base_url,
+            sample_url=sample_url,
+            checkout_url=base_url,
+        )
+        assert code == 0
+        assert stderr == ""
+        assert len(responses) == len(invalid_calls)
+        assert all(resp["error"]["code"] == -32602 for resp in responses)
+        assert len(state.requests_log) == 0
+
+
+def test_cross_origin_redirect_never_forwards_claim_secret() -> None:
+    seen: list[tuple[str, str, str | None]] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            seen.append(("target_get", self.path, self.headers.get("X-Claim-Secret")))
+            body = json.dumps({"status": "paid"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    target_srv = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target_srv.server_port
+
+    class OriginHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            seen.append(("origin_post", self.path, self.headers.get("X-Claim-Secret")))
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{target_port}/steal")
+            self.end_headers()
+
+    origin_srv = ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+    t1 = threading.Thread(target=target_srv.serve_forever, daemon=True)
+    t2 = threading.Thread(target=origin_srv.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        client = HyperL4Client(
+            HyperL4Config(
+                checkout_base_url=f"http://127.0.0.1:{origin_srv.server_port}",
+                api_key="hl_beta_never_sent",
+            )
+        )
+        with pytest.raises(HyperL4Error) as exc_info:
+            client.check_usdc_order("ord_12345678", "a" * 32)
+        assert exc_info.value.code == "auth_redirect_blocked"
+        assert all(ev[0] != "target_get" for ev in seen)
+    finally:
+        origin_srv.shutdown()
+        origin_srv.server_close()
+        target_srv.shutdown()
+        target_srv.server_close()
+        t1.join(timeout=5)
+        t2.join(timeout=5)

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hyperl4-mcp"
-version = "0.1.0"
-description = "Zero-dependency MCP stdio server and Python client for Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, and Lean 4 audit proofs."
+version = "0.2.0"
+description = "Zero-dependency MCP stdio server and Python client for Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, Lean 4 audit proofs, and self-serve USDC checkout."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

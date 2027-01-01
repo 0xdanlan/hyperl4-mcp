@@ -8,11 +8,17 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .models import (
+    CHECKOUT_CLAIM_SECRET_RE,
+    CHECKOUT_ORDER_ID_RE,
+    CHECKOUT_SENDER_ADDRESS_RE,
+    CHECKOUT_TX_HASH_RE,
     COIN_RE,
     EVM_ADDRESS_RE,
     EXPECTED_SAMPLE_PACK_SCHEMA,
     EXPECTED_SAMPLE_PREVIEW_SCHEMA,
     HISTORICAL_SAMPLE_ORIGIN,
+    VALID_CHECKOUT_PLANS,
+    VALID_CHECKOUT_RAILS,
     VALID_RESOLUTIONS,
     DataSource,
     HyperL4Config,
@@ -23,6 +29,14 @@ from .models import (
 
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_ERROR_BODY_BYTES = 4096
+CHECKOUT_CREATE_ALLOWED_ADDRESS_KEYS: frozenset[str] = frozenset(
+    {"pay_address", "token_contract", "sender_address"}
+)
+CHECKOUT_CHECK_ALLOWED_ADDRESS_KEYS: frozenset[str] = frozenset({"sender_address"})
+CHECKOUT_ALLOWED_ADDRESS_KEYS: frozenset[str] = CHECKOUT_CREATE_ALLOWED_ADDRESS_KEYS
+_SENSITIVE_AUTH_HEADERS: frozenset[str] = frozenset(
+    {"authorization", "x-api-key", "x-claim-secret"}
+)
 
 _HTTP_STATUS_CODES: dict[int, str] = {
     401: "unauthorized",
@@ -84,7 +98,58 @@ def validate_limit(value: Any) -> int | None:
     return value
 
 
-def assert_no_evm_address_leak(payload: Any, *, source: str) -> None:
+def validate_checkout_plan(value: Any, *, default: str = "btc_xau_7d") -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or value not in VALID_CHECKOUT_PLANS:
+        allowed = ", ".join(VALID_CHECKOUT_PLANS)
+        raise InputValidationError(f"'plan' must be one of: {allowed}")
+    return value
+
+
+def validate_checkout_rail(value: Any, *, default: str = "arbitrum") -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or value not in VALID_CHECKOUT_RAILS:
+        allowed = ", ".join(VALID_CHECKOUT_RAILS)
+        raise InputValidationError(f"'rail' must be one of: {allowed}")
+    return value
+
+
+def validate_sender_address(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not CHECKOUT_SENDER_ADDRESS_RE.match(value):
+        raise InputValidationError("'sender_address' must match ^0x[0-9a-fA-F]{40}$")
+    return value
+
+
+def validate_order_id(value: Any) -> str:
+    if not isinstance(value, str) or not CHECKOUT_ORDER_ID_RE.match(value):
+        raise InputValidationError("'order_id' must match ^ord_[A-Za-z0-9_-]{8,64}$")
+    return value
+
+
+def validate_claim_secret(value: Any) -> str:
+    if not isinstance(value, str) or not CHECKOUT_CLAIM_SECRET_RE.match(value):
+        raise InputValidationError("'claim_secret' must match ^(?:cs_)?[0-9a-fA-F]{32,128}$")
+    return value
+
+
+def validate_tx_hash(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not CHECKOUT_TX_HASH_RE.match(value):
+        raise InputValidationError("'tx_hash' must match ^0x[0-9a-fA-F]{64}$")
+    return value
+
+
+def assert_no_evm_address_leak(
+    payload: Any,
+    *,
+    source: str,
+    allowed_address_keys: frozenset[str] = frozenset(),
+) -> None:
     stack: list[Any] = [payload]
     while stack:
         current = stack.pop()
@@ -101,6 +166,13 @@ def assert_no_evm_address_leak(payload: Any, *, source: str) -> None:
                         "evm_address_leak_blocked",
                         f"Blocked {source} response containing a 0x EVM address key",
                     )
+                if (
+                    isinstance(key, str)
+                    and key in allowed_address_keys
+                    and isinstance(val, str)
+                    and EVM_ADDRESS_RE.fullmatch(val)
+                ):
+                    continue
                 stack.append(val)
         elif isinstance(current, (list, tuple)):
             stack.extend(current)
@@ -337,7 +409,7 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
 
         same_origin = (src_scheme, src_host, src_port) == (dst_scheme, dst_host, dst_port)
         has_auth = any(
-            k.lower() in ("authorization", "x-api-key")
+            k.lower() in _SENSITIVE_AUTH_HEADERS
             for k in (*req.headers.keys(), *req.unredirected_hdrs.keys())
         )
         if not same_origin and (not self._allow_cross_origin or has_auth):
@@ -351,7 +423,7 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
         if redirected is not None and not same_origin:
             for hdr_dict in (redirected.headers, redirected.unredirected_hdrs):
                 for key in list(hdr_dict.keys()):
-                    if key.lower() in ("authorization", "x-api-key", "cookie"):
+                    if key.lower() in _SENSITIVE_AUTH_HEADERS or key.lower() == "cookie":
                         del hdr_dict[key]
         return redirected
 
@@ -372,6 +444,8 @@ class HyperL4Client:
         method: str = "GET",
         body: Mapping[str, Any] | None = None,
         send_auth: bool = False,
+        extra_headers: Mapping[str, str] | None = None,
+        allowed_address_keys: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
         headers: dict[str, str] = {
             "Accept": "application/json",
@@ -381,11 +455,19 @@ class HyperL4Client:
         if body is not None:
             data_bytes = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        if extra_headers is not None:
+            for key, value in extra_headers.items():
+                if not send_auth and key.lower() in ("authorization", "x-api-key"):
+                    raise ValueError("Cannot attach API auth headers when send_auth is False")
+                headers[key] = value
         if send_auth and self.config.api_key is not None:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
 
         req = Request(url, data=data_bytes, headers=headers, method=method)
-        opener = build_opener(_SafeRedirectHandler(allow_cross_origin=not send_auth))
+        has_secret_header = send_auth or any(
+            k.lower() in _SENSITIVE_AUTH_HEADERS for k in headers
+        )
+        opener = build_opener(_SafeRedirectHandler(allow_cross_origin=not has_secret_header))
         try:
             with opener.open(req, timeout=self.config.timeout_s) as resp:
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
@@ -418,7 +500,7 @@ class HyperL4Client:
                 f"Response from {url} must be a JSON object",
             )
 
-        assert_no_evm_address_leak(parsed, source=url)
+        assert_no_evm_address_leak(parsed, source=url, allowed_address_keys=allowed_address_keys)
         return dict(parsed)
 
     def _call_remote_mcp_tool(
@@ -608,10 +690,68 @@ class HyperL4Client:
             "coin": coin,
             "hint": (
                 "Pass source='sample' to inspect verified 2026-12-23T14Z R2 sample snapshots "
-                "for BTC or xyz:GOLD, or set HYPERL4_API_KEY for real-time Hyperliquid L4."
+                "for BTC or xyz:GOLD, call create_usdc_order for self-serve USDC checkout "
+                f"({self.config.checkout_base_url}), or set HYPERL4_API_KEY for real-time Hyperliquid L4."
             ),
             "sample_manifest_url": self.config.sample_manifest_url,
+            "checkout_url": self.config.checkout_base_url,
         }
+
+    def create_usdc_order(
+        self,
+        plan: str = "btc_xau_7d",
+        rail: str = "arbitrum",
+        sender_address: str | None = None,
+    ) -> dict[str, Any]:
+        clean_plan = validate_checkout_plan(plan)
+        clean_rail = validate_checkout_rail(rail)
+        clean_sender = validate_sender_address(sender_address)
+
+        body: dict[str, Any] = {"plan": clean_plan, "rail": clean_rail}
+        if clean_sender is not None:
+            body["sender_address"] = clean_sender
+
+        payload = self._request_json(
+            f"{self.config.checkout_base_url}/api/v1/orders",
+            method="POST",
+            body=body,
+            send_auth=False,
+            allowed_address_keys=CHECKOUT_CREATE_ALLOWED_ADDRESS_KEYS,
+        )
+        if "next_step" not in payload:
+            amount = payload.get("amount_usdc")
+            rail_name = payload.get("rail", clean_rail)
+            amount_label = f"{amount} USDC" if amount is not None else "exact amount_usdc"
+            payload["next_step"] = (
+                f"Send the exact {amount_label} (unique $0.0001-$0.0099 micro-discount off list price) "
+                f"on {rail_name} to pay_address before expires_at_utc, "
+                "then call check_usdc_order with order_id and claim_secret (and optional tx_hash) "
+                "to claim your HYPERL4_API_KEY. Save pay_address now; verify responses omit pay_address."
+            )
+        return payload
+
+    def check_usdc_order(
+        self,
+        order_id: str,
+        claim_secret: str,
+        tx_hash: str | None = None,
+    ) -> dict[str, Any]:
+        clean_order_id = validate_order_id(order_id)
+        clean_claim_secret = validate_claim_secret(claim_secret)
+        clean_tx_hash = validate_tx_hash(tx_hash)
+
+        body: dict[str, Any] = {}
+        if clean_tx_hash is not None:
+            body["tx_hash"] = clean_tx_hash
+
+        return self._request_json(
+            f"{self.config.checkout_base_url}/api/v1/orders/{clean_order_id}/verify",
+            method="POST",
+            body=body,
+            send_auth=False,
+            extra_headers={"X-Claim-Secret": clean_claim_secret},
+            allowed_address_keys=CHECKOUT_CHECK_ALLOWED_ADDRESS_KEYS,
+        )
 
     def get_wall_snapshot(
         self,

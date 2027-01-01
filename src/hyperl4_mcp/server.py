@@ -8,17 +8,25 @@ from typing import Any, TextIO
 from .client import (
     HyperL4Client,
     validate_band_bps,
+    validate_checkout_plan,
+    validate_checkout_rail,
+    validate_claim_secret,
     validate_coin,
     validate_hip3_only,
     validate_limit,
+    validate_order_id,
     validate_resolution,
+    validate_sender_address,
     validate_source,
+    validate_tx_hash,
 )
 from .models import (
     MCP_PROTOCOL_VERSION,
     PACKAGE_NAME,
     PACKAGE_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
+    VALID_CHECKOUT_PLANS,
+    VALID_CHECKOUT_RAILS,
     VALID_RESOLUTIONS,
     HyperL4Config,
     HyperL4Error,
@@ -89,6 +97,32 @@ def _handle_get_liquidity_gravity(client: HyperL4Client, args: Mapping[str, Any]
             band_bps=band_bps,
             resolution=resolution,
             source=source,
+        )
+    )
+
+
+def _handle_create_usdc_order(client: HyperL4Client, args: Mapping[str, Any]) -> ToolResult:
+    plan = validate_checkout_plan(args.get("plan"))
+    rail = validate_checkout_rail(args.get("rail"))
+    sender_address = validate_sender_address(args.get("sender_address"))
+    return _wrap_payload(
+        client.create_usdc_order(
+            plan=plan,
+            rail=rail,
+            sender_address=sender_address,
+        )
+    )
+
+
+def _handle_check_usdc_order(client: HyperL4Client, args: Mapping[str, Any]) -> ToolResult:
+    order_id = validate_order_id(args.get("order_id"))
+    claim_secret = validate_claim_secret(args.get("claim_secret"))
+    tx_hash = validate_tx_hash(args.get("tx_hash"))
+    return _wrap_payload(
+        client.check_usdc_order(
+            order_id=order_id,
+            claim_secret=claim_secret,
+            tx_hash=tx_hash,
         )
     )
 
@@ -214,6 +248,80 @@ TOOL_REGISTRY: tuple[ToolSpec, ...] = (
         },
         handler=_handle_get_liquidity_gravity,
     ),
+    ToolSpec(
+        name="create_usdc_order",
+        description=(
+            "Create a self-serve USDC checkout order for a live BTC + xyz:GOLD L4 API key "
+            "(btc_xau_7d: $19 list / $18.9901-$18.9999 exact micro-discount quote for 7d; "
+            "btc_xau_30d: $49 list / $48.9901-$48.9999 exact micro-discount quote for 30d; "
+            "1 WS, 120 rpm) on Arbitrum One or Hyperliquid L1. Returns pay_address once."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "string",
+                    "enum": list(VALID_CHECKOUT_PLANS),
+                    "default": "btc_xau_7d",
+                    "description": (
+                        "Pass duration: 'btc_xau_7d' ($19 list, $18.9901-$18.9999 exact quote / 7 days) "
+                        "or 'btc_xau_30d' ($49 list, $48.9901-$48.9999 exact quote / 30 days)."
+                    ),
+                },
+                "rail": {
+                    "type": "string",
+                    "enum": list(VALID_CHECKOUT_RAILS),
+                    "default": "arbitrum",
+                    "description": "USDC settlement rail: 'arbitrum' (Arbitrum One) or 'hyperliquid' (Hyperliquid L1).",
+                },
+                "sender_address": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$",
+                    "description": "Optional 0x-prefixed 40-hex sender EVM address for payment attribution.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        handler=_handle_create_usdc_order,
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=True,
+    ),
+    ToolSpec(
+        name="check_usdc_order",
+        description=(
+            "Verify a self-serve USDC checkout order using order_id and claim_secret (with optional tx_hash). "
+            "Returns status (pending, paid, or expired) and the minted HYPERL4_API_KEY once paid (omits pay_address)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "pattern": "^ord_[A-Za-z0-9_-]{8,64}$",
+                    "description": "Order ID returned by create_usdc_order.",
+                },
+                "claim_secret": {
+                    "type": "string",
+                    "pattern": "^(?:cs_)?[0-9a-fA-F]{32,128}$",
+                    "description": "Claim secret returned by create_usdc_order (e.g. cs_<48 hex>).",
+                },
+                "tx_hash": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$",
+                    "description": "Optional 0x-prefixed 64-hex USDC transfer transaction hash.",
+                },
+            },
+            "required": ["order_id", "claim_secret"],
+            "additionalProperties": False,
+        },
+        handler=_handle_check_usdc_order,
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=True,
+    ),
 )
 
 _TOOL_INDEX: dict[str, ToolSpec] = {spec.name: spec for spec in TOOL_REGISTRY}
@@ -278,9 +386,10 @@ class HyperL4MCPServer:
                     "version": PACKAGE_VERSION,
                 },
                 "instructions": (
-                    "Read-only Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, "
-                    "Lean 4 verification proofs, and R2 historical samples. "
-                    "Use source='sample' anonymously or set HYPERL4_API_KEY for live streams."
+                    "Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, Lean 4 verification proofs, "
+                    "R2 historical samples, and self-serve USDC checkout. "
+                    "Use source='sample' anonymously, call create_usdc_order/check_usdc_order to mint a key, "
+                    "or set HYPERL4_API_KEY for live streams."
                 ),
             },
         )

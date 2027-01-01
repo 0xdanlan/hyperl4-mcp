@@ -38,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Public R2 sample manifest URL (default: HYPERL4_SAMPLE_MANIFEST_URL).",
     )
     parser.add_argument(
+        "--checkout-url",
+        default=None,
+        help="Self-serve USDC checkout base URL (default: HYPERL4_CHECKOUT_URL or https://pay.liquidationwall.com).",
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=None,
@@ -64,6 +69,7 @@ def run_check(client: HyperL4Client) -> tuple[int, dict[str, Any]]:
         "base_url": client.config.base_url,
         "auth_mode": client.config.auth_mode,
         "sample_manifest_url": client.config.sample_manifest_url,
+        "checkout_base_url": client.config.checkout_base_url,
     }
     ok = True
 
@@ -146,6 +152,7 @@ def main(
             base_url=args.base_url,
             api_key=args.api_key,
             sample_manifest_url=args.sample_url,
+            checkout_base_url=args.checkout_url,
             timeout_s=args.timeout,
         )
     except InputValidationError as exc:

@@ -32,6 +32,7 @@ CLI flags override environment variables:
 - `--base-url` overrides `HYPERL4_BASE_URL` (default `https://liquidationwall.com`).
 - `--api-key` overrides `HYPERL4_API_KEY`.
 - `--sample-url` overrides `HYPERL4_SAMPLE_MANIFEST_URL` (default `https://samples.liquidationwall.com/latest/manifest.json`).
+- `--checkout-url` overrides `HYPERL4_CHECKOUT_URL` (default `https://pay.liquidationwall.com`).
 - `--timeout` overrides `HYPERL4_TIMEOUT_S` (default `15.0`).
 - `--check` verifies `/api/v1/catalog`, `/api/v1/verify`, `/api/health`, and the sample manifest, then exits.
 
@@ -72,7 +73,7 @@ Add this entry to `.cursor/mcp.json`:
 
 ## Tool matrix
 
-All 6 tools are read-only (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`). The client blocks any upstream response that contains a 40-hex `0x` EVM address.
+The 6 data and audit tools plus `check_usdc_order` are read-only (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`). `create_usdc_order` creates a checkout order (`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`). All non-checkout endpoints block any response containing a 40-hex `0x` EVM address. Checkout endpoints never receive `HYPERL4_API_KEY`; `create_usdc_order` returns `pay_address` once (allowlisted with `token_contract` and `sender_address`), while `check_usdc_order` omits `pay_address` and allows only `sender_address`.
 
 | Tool | Anonymous mode (no API key) | Authenticated mode (`HYPERL4_API_KEY`) |
 | --- | --- | --- |
@@ -82,6 +83,27 @@ All 6 tools are read-only (`readOnlyHint: true`, `destructiveHint: false`, `idem
 | `list_markets` | Builds a deduplicated market list from `/api/v1/catalog`, separating `live` and `upcoming_jeffly_cutover`. | Calls `POST /api/v1/mcp` for live mark price, `+-2%` walls, and ingest lag. |
 | `get_wall_snapshot` | `source="sample"` reads R2 preview checkpoints tagged `HISTORICAL_SAMPLE_R2`. `source="live"` returns `api_key_required_for_live_stream`. | `source="live"` calls `POST /api/v1/mcp`. `source="sample"` reads R2 preview checkpoints. |
 | `get_liquidity_gravity` | `source="sample"` reads precomputed 200 bps gravity tagged `HISTORICAL_SAMPLE_R2`. `source="live"` returns `api_key_required_for_live_stream`. | `source="live"` calls `POST /api/v1/mcp` for arbitrary `band_bps` in `1..5000`. |
+| `create_usdc_order` | Calls `POST /api/v1/orders` on `HYPERL4_CHECKOUT_URL` to quote a self-serve USDC pass (`btc_xau_7d` or `btc_xau_30d`) on `arbitrum` or `hyperliquid`. | Same (never sends `HYPERL4_API_KEY`). |
+| `check_usdc_order` | Calls `POST /api/v1/orders/{order_id}/verify` with `X-Claim-Secret` and optional `tx_hash`. Returns `pending`, `paid` (with minted `hl_pay_*` API key), or `expired`. | Same (never sends `HYPERL4_API_KEY`). |
+
+## Self-serve USDC checkout
+
+Mint a live BTC + `xyz:GOLD` API key (`hl_pay_*`) directly with USDC on **Arbitrum One** (`arbitrum`) or **Hyperliquid L1** (`hyperliquid`), with no email or manual onboarding:
+
+| Plan | Coverage & Quota | List Price | Quoted Order Amount (Exact Match) |
+| --- | --- | --- | --- |
+| `btc_xau_7d` | Live BTC + `xyz:GOLD` L4 (7 days, 1 WS, 120 rpm) | $19 USDC | $18.9901 - $18.9999 USDC |
+| `btc_xau_30d` | Live BTC + `xyz:GOLD` L4 (30 days, 1 WS, 120 rpm) | $49 USDC | $48.9901 - $48.9999 USDC |
+
+Each order applies a unique `$0.0001-$0.0099` micro-discount off the list price (you never pay above list price) so concurrent orders are attributed cleanly without wallet signatures. Always send the exact quoted `amount_usdc`.
+
+Use either flow:
+
+- **Web checkout**: open [https://pay.liquidationwall.com](https://pay.liquidationwall.com), pick a plan and rail, send the exact quoted `amount_usdc`, and copy your minted key.
+- **MCP / agent checkout**:
+  1. Call `create_usdc_order(plan="btc_xau_7d", rail="arbitrum")` (or `rail="hyperliquid"`, optional `sender_address`). Save `order_id`, `claim_secret`, `amount_usdc`, and `pay_address` (`pay_address` is returned only on order creation).
+  2. Transfer the exact `amount_usdc` to `pay_address` on the selected rail before `expires_at_utc`.
+  3. Call `check_usdc_order(order_id=..., claim_secret=..., tx_hash=...)` until `status` is `"paid"`, then set `HYPERL4_API_KEY` to the returned `api_key`.
 
 ## Free historical sample
 
