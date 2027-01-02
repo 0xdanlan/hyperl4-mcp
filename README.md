@@ -3,6 +3,8 @@
 <!-- mcp-name: com.liquidationwall/hyperl4-mcp -->
 
 [![0xdanlan/hyperl4-mcp MCP server](https://glama.ai/mcp/servers/0xdanlan/hyperl4-mcp/badges/score.svg)](https://glama.ai/mcp/servers/0xdanlan/hyperl4-mcp)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-0xdanlan-hyperl4-mcp-e95c7406/badge.svg)](https://www.tensorblock.co/mcp/servers/github-0xdanlan-hyperl4-mcp-e95c7406)
+
 
 Zero-dependency Python 3.10+ MCP stdio server and client for Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, Lean 4 formal verification receipts, and Cloudflare R2 historical samples from [liquidationwall.com](https://liquidationwall.com).
 
