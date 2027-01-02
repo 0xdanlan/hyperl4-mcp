@@ -2,9 +2,18 @@
 
 <!-- mcp-name: com.liquidationwall/hyperl4-mcp -->
 
+[![0xdanlan/hyperl4-mcp MCP server](https://glama.ai/mcp/servers/0xdanlan/hyperl4-mcp/badges/score.svg)](https://glama.ai/mcp/servers/0xdanlan/hyperl4-mcp)
+
 Zero-dependency Python 3.10+ MCP stdio server and client for Hyperliquid L4 microstructure, liquidation walls, TP/SL maps, Lean 4 formal verification receipts, and Cloudflare R2 historical samples from [liquidationwall.com](https://liquidationwall.com).
 
 The package uses only the Python standard library. It starts without an API key in anonymous mode and upgrades to real-time streams when `HYPERL4_API_KEY` is set.
+
+## Glama MCP directory
+
+View `hyperl4-mcp` on the [Glama MCP server directory](https://glama.ai/mcp/servers/0xdanlan/hyperl4-mcp) before installing to:
+
+- browse the server's tools and check its quality score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
 
 ## Quick start
 
